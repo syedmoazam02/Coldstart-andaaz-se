@@ -118,4 +118,4 @@ Open `http://localhost:3000`, click **Load Sample (Nani's Gajar ka Halwa)** or *
 ## Team ColdStart
 
 - **SYED MOAZAM** — Team Lead (Backend Architecture, AWS Strands Agent & Repo Setup)
-- **MOHAMMED MUBEEN AHMED** — Frontend & Demo Video
+- **MOHAMMED MUBEEN AHMED** (`@mohammed-ma01`) — Frontend UI/UX, live voice-to-text input (Web Speech API), step countdown timers, and demo walkthrough

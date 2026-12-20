@@ -1,6 +1,44 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+
+type SpeechLanguage = "en-IN" | "hi-IN";
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+
+interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
+type WindowWithSpeech = Window & {
+  SpeechRecognition?: SpeechRecognitionConstructor;
+  webkitSpeechRecognition?: SpeechRecognitionConstructor;
+};
 
 interface Ingredient {
   item: string;
@@ -254,15 +292,140 @@ export default function HomePage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [speechLang, setSpeechLang] = useState<SpeechLanguage>("en-IN");
+  const [speechSupported, setSpeechSupported] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [interimTranscript, setInterimTranscript] = useState("");
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const win = window as WindowWithSpeech;
+    setSpeechSupported(Boolean(win.SpeechRecognition || win.webkitSpeechRecognition));
+
+    return () => {
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
+    };
+  }, []);
+
+  const stopListening = () => {
+    recognitionRef.current?.stop();
+    recognitionRef.current = null;
+    setIsListening(false);
+    setInterimTranscript("");
+  };
+
+  const handleLanguageChange = (nextLang: SpeechLanguage) => {
+    if (isListening) {
+      stopListening();
+    }
+    setSpeechLang(nextLang);
+    setVoiceError(null);
+  };
+
+  const handleToggleVoice = () => {
+    if (!speechSupported || typeof window === "undefined") return;
+
+    if (isListening) {
+      stopListening();
+      return;
+    }
+
+    setVoiceError(null);
+    const win = window as WindowWithSpeech;
+    const RecognitionCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!RecognitionCtor) {
+      setSpeechSupported(false);
+      return;
+    }
+
+    try {
+      const recognition = new RecognitionCtor();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = speechLang;
+
+      recognition.onresult = (event: SpeechRecognitionEventLike) => {
+        let finalChunk = "";
+        let interimChunk = "";
+
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const result = event.results[i];
+          const text = result?.[0]?.transcript ?? "";
+          if (result?.isFinal) {
+            finalChunk += text;
+          } else {
+            interimChunk += text;
+          }
+        }
+
+        if (finalChunk.trim()) {
+          setTranscript((prev) => {
+            const cleaned = finalChunk.trim();
+            if (!prev.trim()) return cleaned;
+            return `${prev.trimEnd()} ${cleaned}`;
+          });
+        }
+        setInterimTranscript(interimChunk.trim());
+      };
+
+      recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
+        const messageMap: Record<string, string> = {
+          "not-allowed":
+            "Microphone access was denied. Please allow mic permission in your browser.",
+          "service-not-allowed":
+            "Speech recognition permission was blocked by the browser.",
+          "no-speech":
+            "No speech detected. Try speaking closer to the microphone.",
+          "audio-capture":
+            "No microphone was found on this device. You can still type or paste.",
+          network:
+            "Speech recognition hit a network error. Please try again or paste text.",
+        };
+        setVoiceError(
+          messageMap[event.error] ??
+            `Voice input stopped (${event.error}). You can edit or try again.`
+        );
+        setIsListening(false);
+        setInterimTranscript("");
+        recognitionRef.current = null;
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+        setInterimTranscript("");
+        recognitionRef.current = null;
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+      setIsListening(true);
+    } catch {
+      setVoiceError(
+        "Could not start voice recognition. You can still type or paste your recipe."
+      );
+      setIsListening(false);
+      recognitionRef.current = null;
+    }
+  };
 
   const loadSample = (sample: { dishName: string; transcript: string }) => {
+    if (isListening) {
+      stopListening();
+    }
     setDishName(sample.dishName);
     setTranscript(sample.transcript);
     setError(null);
+    setVoiceError(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isListening) {
+      stopListening();
+    }
     setError(null);
 
     const trimmedDish = dishName.trim();
@@ -396,12 +559,80 @@ export default function HomePage() {
 
           <div>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <label
-                htmlFor="transcript"
-                className="block text-xs font-bold uppercase tracking-wider text-stone-600"
-              >
-                Spoken Hinglish / English Transcript
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="transcript"
+                  className="block text-xs font-bold uppercase tracking-wider text-stone-600"
+                >
+                  Spoken Hinglish / English Transcript
+                </label>
+
+                <div
+                  className="inline-flex items-center rounded-full border border-amber-200 bg-white p-0.5 text-[11px] font-semibold"
+                  role="group"
+                  aria-label="Voice input language"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleLanguageChange("en-IN")}
+                    className={`rounded-full px-2.5 py-0.5 transition-colors ${
+                      speechLang === "en-IN"
+                        ? "bg-amber-100 text-spice-700"
+                        : "text-stone-500 hover:text-stone-800"
+                    }`}
+                  >
+                    EN/Hinglish
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleLanguageChange("hi-IN")}
+                    className={`rounded-full px-2.5 py-0.5 transition-colors ${
+                      speechLang === "hi-IN"
+                        ? "bg-amber-100 text-spice-700"
+                        : "text-stone-500 hover:text-stone-800"
+                    }`}
+                  >
+                    हिंदी
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleToggleVoice}
+                  disabled={!speechSupported}
+                  title={
+                    speechSupported
+                      ? isListening
+                        ? "Click to stop recording"
+                        : "Speak your recipe using the microphone"
+                      : "Voice input works in Chrome/Edge; you can still paste or type."
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                    !speechSupported
+                      ? "cursor-not-allowed border-stone-200 bg-stone-100 text-stone-400"
+                      : isListening
+                        ? "animate-pulse border-red-400 bg-red-600 text-white shadow-sm hover:bg-red-700"
+                        : "border-amber-300 bg-cream-100 text-spice-700 hover:bg-amber-100"
+                  }`}
+                >
+                  <svg
+                    className="h-3.5 w-3.5"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                    <line x1="12" x2="12" y1="19" y2="22" />
+                  </svg>
+                  {isListening ? "Listening... (Stop)" : "Speak Recipe"}
+                </button>
+              </div>
+
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -428,6 +659,27 @@ export default function HomePage() {
               placeholder='Paste Nani&apos;s spoken recipe here — e.g., "Thoda sa ghee daal ke gajar ko bhuno jab tak shiny na ho jaye..."'
               className="w-full resize-y rounded-xl border border-amber-200 bg-white px-4 py-3 text-sm leading-relaxed text-stone-900 placeholder:text-stone-400 focus:border-spice-500 focus:outline-none focus:ring-2 focus:ring-amber-200"
             />
+
+            {!speechSupported && (
+              <p className="mt-1.5 text-[11px] text-stone-500">
+                Voice input works in Chrome/Edge; you can still paste or type.
+              </p>
+            )}
+
+            {isListening && interimTranscript && (
+              <p className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs italic text-stone-600">
+                Hearing: {interimTranscript}
+              </p>
+            )}
+
+            {voiceError && (
+              <p
+                role="alert"
+                className="mt-1.5 text-xs font-medium text-red-700"
+              >
+                {voiceError}
+              </p>
+            )}
           </div>
 
           {error && (
