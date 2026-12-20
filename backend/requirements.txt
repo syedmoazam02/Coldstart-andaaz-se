@@ -1,0 +1,6 @@
+fastapi
+uvicorn
+pydantic
+strands-agents
+python-dotenv
+boto3
