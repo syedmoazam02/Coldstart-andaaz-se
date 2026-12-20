@@ -10,6 +10,7 @@ from uuid import uuid4
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 load_dotenv()
@@ -269,7 +270,7 @@ def _build_gajar_halwa_fallback(dish_name: str, servings: int) -> RecipeResponse
             "Add sugar only after the milk has mostly reduced; adding it too early slows evaporation and dulls the color.",
             "Resist rushing on high heat—patience in a wide kadhai is what gives Nani's halwa its caramelized depth.",
         ],
-        engine_used="AWS Strands Agents (local demo fallback)",
+        engine_used="local demo fallback (no Bedrock)",
     )
 
 
@@ -373,7 +374,7 @@ def _build_sarson_saag_fallback(dish_name: str, servings: int) -> RecipeResponse
             "Add makki ka atta gradually while stirring to prevent lumps from forming.",
             "Serve piping hot with makki di roti, jaggery (gud), and a generous dollop of fresh white makkhan.",
         ],
-        engine_used="AWS Strands Agents (local demo fallback)",
+        engine_used="local demo fallback (no Bedrock)",
     )
 
 
@@ -497,3 +498,10 @@ def translate_recipe(request: RecipeRequest) -> RecipeResponse:
 
     result.saved_s3_key = save_recipe_snapshot_to_s3(result.model_dump())
     return result
+
+
+# A static frontend export lets one server host both the website and API.
+# During separate Next.js development, the export may not exist yet.
+frontend_export = Path(__file__).resolve().parent.parent / "frontend" / "out"
+if frontend_export.is_dir():
+    app.mount("/", StaticFiles(directory=frontend_export, html=True), name="website")

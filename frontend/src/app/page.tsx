@@ -31,7 +31,9 @@ interface RecipeResponse {
 }
 
 const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+  process.env.NEXT_PUBLIC_SAME_ORIGIN === "1"
+    ? ""
+    : (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
 
 const SERVINGS_OPTIONS = [2, 4, 8] as const;
 

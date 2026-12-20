@@ -10,6 +10,19 @@ Without live translation, the two bundled samples use curated local recipes. Oth
 
 ## Setup
 
+### One-click Windows launch
+
+Double-click `Start Andaaz Se.cmd`. It checks the Python environment, builds the
+website and opens `http://127.0.0.1:8080` when the server is ready. Keep the
+window open while using the app and press Ctrl+C to stop it.
+
+Python 3.12 and Node.js 22 with npm must be installed. The first launch needs
+internet access to install dependencies. Local launch uses the AWS credential
+provider chain when available. Without Bedrock access, only the bundled samples
+work. The launcher does not create AWS resources.
+
+### Separate development servers
+
 Use Python 3.12 and Node.js 22 or newer. Run commands from the repository root in separate terminals.
 
 ### Backend
@@ -48,6 +61,36 @@ npm run build
 ~~~
 
 The tests mock AWS calls. Live Bedrock and S3 access require your own AWS configuration. Before exposing the API publicly, add authentication, request rate limits and appropriate controls for storing private transcripts and recipes.
+
+## Host on AWS
+
+The Docker image serves the website and API from one address. The CloudFormation
+template in `aws/website.yaml` provisions ECS Fargate, an application load
+balancer, networking, logging and an IAM task role for Bedrock. These resources
+incur charges. Deployment requires Docker, the AWS CLI, an authenticated AWS
+account and access to the selected Bedrock model in the chosen Region.
+
+From PowerShell in the repository root, replace the example values and run
+
+```powershell
+.\aws\deploy.ps1 -Region us-east-1 -BedrockModelId "YOUR_MODEL_OR_PROFILE_ID" -AllowedCidr "YOUR_PUBLIC_IP/32"
+```
+
+The script asks for confirmation before creating resources. It builds and pushes
+the image to ECR and deploys the CloudFormation stack. The stack output contains
+the load balancer DNS name. Without a certificate, open
+`http://LOAD_BALANCER_DNS_NAME` from the allowed IP.
+
+For HTTPS, pass `-CertificateArn` with an ACM certificate in the same Region
+and point your domain to the load balancer. Open the domain over HTTPS. The
+template restricts inbound access to `AllowedCidr`. Add authentication and
+rate limiting before making the site public. The task role permits Bedrock
+inference across resources; narrow it to your model and inference profile for
+production.
+
+To remove the deployment, delete the CloudFormation stack. Delete the
+`andaaz-se-website` ECR repository and its images separately when no longer
+needed. The template does not enable S3 uploads.
 
 ## Team ColdStart
 
