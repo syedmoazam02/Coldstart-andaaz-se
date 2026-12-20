@@ -1,0 +1,30 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    background-color: #fdf6ec;
+    background-image:
+      radial-gradient(at 15% 8%, rgba(251, 191, 36, 0.14) 0px, transparent 42%),
+      radial-gradient(at 88% 12%, rgba(194, 65, 12, 0.08) 0px, transparent 38%),
+      radial-gradient(at 50% 95%, rgba(217, 119, 6, 0.07) 0px, transparent 45%);
+    color: #2c1810;
+    min-height: 100vh;
+  }
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-slide-up {
+  animation: fadeSlideUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
