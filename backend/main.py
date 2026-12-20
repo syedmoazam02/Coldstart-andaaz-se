@@ -44,7 +44,7 @@ allowed_origins = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
 ]
-extra_origin = os.getenv("FRONTEND_ORIGIN")
+extra_origin = os.getenv("FRONTEND_ORIGIN", "").strip().rstrip("/")
 if extra_origin and extra_origin not in allowed_origins:
     allowed_origins.append(extra_origin)
 
@@ -92,7 +92,7 @@ class RecipeResponse(BaseModel):
 class RecipeRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    transcript: str = Field(..., min_length=10, max_length=20000, description="Spoken Hinglish or English recipe transcript")
+    transcript: str = Field(..., min_length=10, max_length=15000, description="Spoken Hinglish or English recipe transcript")
     dish_name: str = Field(..., min_length=2, max_length=120, description="Name of the winter dish")
     servings: int = Field(..., ge=1, le=32, description="Target number of servings")
 

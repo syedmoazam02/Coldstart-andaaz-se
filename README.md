@@ -6,22 +6,13 @@ Andaaz Se turns spoken Hinglish or English family recipes into beginner-friendly
 
 The Next.js frontend submits a dish name, transcript and serving count to the FastAPI backend. With AWS credentials available, Strands uses Amazon Bedrock to produce a structured recipe. The backend checks that quoted phrases occur in the transcript. Optional S3 storage saves a JSON snapshot.
 
+The microphone button uses the browser's Web Speech API where supported.
+Microphone permission is required. Depending on the browser, speech may be
+processed by its online speech service.
+
 Without live translation, the two bundled samples use curated local recipes. Other transcripts return HTTP 503 until Bedrock is available. Estimated quantities and cooking times should be checked against the ingredients and equipment in your kitchen.
 
-## Setup
-
-### One-click Windows launch
-
-Double-click `Start Andaaz Se.cmd`. It checks the Python environment, builds the
-website and opens `http://127.0.0.1:8080` when the server is ready. Keep the
-window open while using the app and press Ctrl+C to stop it.
-
-Python 3.12 and Node.js 22 with npm must be installed. The first launch needs
-internet access to install dependencies. Local launch uses the AWS credential
-provider chain when available. Without Bedrock access, only the bundled samples
-work. The launcher does not create AWS resources.
-
-### Separate development servers
+## Local development
 
 Use Python 3.12 and Node.js 22 or newer. Run commands from the repository root in separate terminals.
 
@@ -48,6 +39,17 @@ npm run dev
 ~~~
 
 Open `http://localhost:3000` and select either sample, choose servings and translate. To connect to another backend, set `NEXT_PUBLIC_API_URL` in `frontend/.env.local`. Set `FRONTEND_ORIGIN` in the backend environment when using a different frontend origin. Keep `samples.json` alongside the backend and frontend directories when deploying or building.
+
+## Render and Vercel
+
+Render can deploy the backend using the root `render.yaml` blueprint. Configure
+`FRONTEND_ORIGIN` with the exact frontend origin and add the AWS settings for
+live translation. The backend health endpoint is `/health`.
+
+For a separate Vercel frontend, select the `frontend` root directory and enable
+including source files outside the root directory so the build can read
+`samples.json`. Set `NEXT_PUBLIC_API_URL` to the deployed backend URL and
+redeploy after changing it.
 
 ## Checks
 
@@ -95,6 +97,6 @@ needed. The template does not enable S3 uploads.
 ## Team ColdStart
 
 - SYED MOAZAM - Team Lead, backend architecture and Strands integration
-- MOHAMMED MUBEEN AHMED - Frontend and demo video
+- MOHAMMED MUBEEN AHMED (@mohammed-ma01) - Frontend UI/UX, voice input, timers and demo walkthrough
 
 Google Antigravity was used for scaffolding, iteration and documentation.
