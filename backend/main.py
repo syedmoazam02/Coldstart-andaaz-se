@@ -389,6 +389,350 @@ def _has_aws_credentials() -> bool:
     return False
 
 
+# ---------------------------------------------------------------------------
+# Dynamic Local Fallback Parser (any custom dish)
+# ---------------------------------------------------------------------------
+
+_SPOKEN_NUMBERS = {
+    "ek": 1.0,
+    "do": 2.0,
+    "teen": 3.0,
+    "char": 4.0,
+    "chaar": 4.0,
+    "paanch": 5.0,
+    "panch": 5.0,
+    "aadha": 0.5,
+    "aadhi": 0.5,
+    "adha": 0.5,
+    "adhi": 0.5,
+    "paav": 0.25,
+    "pao": 0.25,
+    "dedh": 1.5,
+}
+
+_UNIT_CANONICAL = {
+    "cup": "cup",
+    "cups": "cup",
+    "tsp": "tsp",
+    "teaspoon": "tsp",
+    "teaspoons": "tsp",
+    "tbsp": "tbsp",
+    "tablespoon": "tbsp",
+    "tablespoons": "tbsp",
+    "chammach": "tbsp",
+    "chamach": "tbsp",
+    "g": "g",
+    "gm": "g",
+    "gms": "g",
+    "gram": "g",
+    "grams": "g",
+    "kg": "kg",
+    "ml": "ml",
+    "l": "litre",
+    "litre": "litre",
+    "liter": "litre",
+    "inch": "inch",
+    "pinch": "pinch",
+    "glass": "glass",
+    "katori": "katori",
+    "bowl": "bowl",
+    "piece": "piece",
+    "pieces": "piece",
+}
+
+_STOP_WORDS = {
+    "aur",
+    "and",
+    "ya",
+    "or",
+    "daal",
+    "dal",
+    "dalo",
+    "daalo",
+    "daalna",
+    "ubalo",
+    "ubal",
+    "ubalne",
+    "milao",
+    "mila",
+    "mix",
+    "seko",
+    "sek",
+    "pakao",
+    "paka",
+    "bhuno",
+    "bhun",
+    "mash",
+    "karo",
+    "kar",
+    "ke",
+    "ka",
+    "ki",
+    "ko",
+    "se",
+    "par",
+    "pe",
+    "me",
+    "mein",
+    "usme",
+    "tak",
+    "dono",
+    "side",
+    "tave",
+    "tava",
+    "pan",
+    "kadhai",
+    "dheemi",
+    "aanch",
+    "min",
+    "mins",
+    "minute",
+    "minutes",
+    "mint",
+    "mints",
+    "golden",
+    "brown",
+    "hone",
+    "hue",
+    "laga",
+    "lagao",
+}
+
+_INGREDIENT_PATTERN = re.compile(
+    r"(?P<qty>(?:\d+/\d+|\d+(?:\.\d+)?|"
+    r"ek|do|teen|char|chaar|paanch|panch|aadha|aadhi|adha|adhi|paav|pao|dedh|"
+    r"thoda\s+sa|thodi\s+si|thoda|thodi|mutthi\s+bhar|chutki\s+bhar|"
+    r"andaaz\s+se|andaza\s+se|swaad\s+anusaar|swad\s+anusaar))"
+    r"(?:\s+(?P<unit>cups?|tsp|teaspoons?|tbsp|tablespoons?|chammach|chamach|"
+    r"gms?|grams?|g|kg|ml|litres?|liters?|l|inch|pinch|glass|katori|bowl|pieces?))?"
+    r"\s+(?P<rest>[a-zA-Z][a-zA-Z\-]*(?:\s+[a-zA-Z][a-zA-Z\-]*){0,3})",
+    re.IGNORECASE,
+)
+
+
+def _parse_numeric_qty(raw_qty: str) -> Optional[float]:
+    q = raw_qty.strip().lower()
+    if q in _SPOKEN_NUMBERS:
+        return _SPOKEN_NUMBERS[q]
+    if "/" in q:
+        parts = q.split("/", 1)
+        try:
+            num, den = float(parts[0]), float(parts[1])
+            return num / den if den != 0 else None
+        except ValueError:
+            return None
+    try:
+        return float(q)
+    except ValueError:
+        return None
+
+
+def _clean_item_words(rest: str) -> str:
+    kept: List[str] = []
+    for word in rest.split():
+        lower = word.lower().strip(",.;:!?")
+        if lower in {"uble", "hue", "taza", "fresh", "bade", "chote", "laal", "hari", "kali", "desi"}:
+            kept.append(word.strip(",.;:!?"))
+            continue
+        if lower in _STOP_WORDS:
+            break
+        kept.append(word.strip(",.;:!?"))
+        if lower not in {"chai", "hari", "laal", "kali", "desi"} and len(kept) >= 1:
+            break
+    return " ".join(kept).strip()
+
+
+def _extract_dynamic_ingredients(transcript: str, dish_name: str, servings: int) -> List[Ingredient]:
+    factor = scale_portion_factor(4, servings)
+    ingredients: List[Ingredient] = []
+    seen_items: set = set()
+
+    # Split into micro-phrases so greedy matching never swallows the next ingredient after "aur" / ","
+    micro_phrases = re.split(r"[,.;!?\n]+|\b(?:aur|and|usme|uske\s+baad|phir|fir|then|after\s+that|next)\b", transcript, flags=re.IGNORECASE)
+
+    for segment in micro_phrases:
+        for match in _INGREDIENT_PATTERN.finditer(segment):
+            raw_qty = match.group("qty").strip()
+            raw_unit = (match.group("unit") or "").strip().lower()
+            rest = match.group("rest").strip()
+
+            item_name = _clean_item_words(rest)
+            if not item_name or len(item_name) < 2:
+                continue
+
+            key = item_name.lower()
+            if key in seen_items or key in {"min", "minute", "minutes", "mint", "side", "time"}:
+                continue
+            seen_items.add(key)
+
+            raw_phrase = " ".join(p for p in [raw_qty, raw_unit, item_name] if p)
+            numeric = _parse_numeric_qty(raw_qty)
+            canonical_unit = _UNIT_CANONICAL.get(raw_unit, raw_unit)
+
+            if numeric is not None:
+                scaled_val = numeric * factor
+                display_unit = canonical_unit or "unit"
+                if display_unit == "unit":
+                    estimated = _fmt_qty(scaled_val, "whole" if numeric >= 1 else "portion")
+                else:
+                    estimated = _fmt_qty(scaled_val, display_unit)
+                if raw_qty.lower() in _SPOKEN_NUMBERS:
+                    note = f"Spoken quantity '{raw_qty}' mapped to {numeric} and scaled ({factor}x) for {servings} servings."
+                else:
+                    note = f"Measured quantity scaled ({factor}x from a 4-serving base) for {servings} servings."
+            else:
+                q_low = raw_qty.lower()
+                if "chutki" in q_low:
+                    estimated = _fmt_qty(0.25 * factor, "tsp")
+                    note = f"'Chutki bhar' (pinch) converted to ~0.25 tsp base and scaled ({factor}x) for {servings} servings."
+                elif "mutthi" in q_low:
+                    estimated = _fmt_qty(0.25 * factor, "cup")
+                    note = f"'Mutthi bhar' (handful) converted to ~0.25 cup base and scaled ({factor}x) for {servings} servings."
+                elif "thoda" in q_low or "thodi" in q_low:
+                    estimated = _fmt_qty(0.5 * factor, "tsp")
+                    note = f"'{raw_qty}' estimated as a small base spoonful (~0.5 tsp) and scaled ({factor}x); adjust to taste."
+                else:
+                    estimated = f"To taste ({servings} servings)"
+                    note = f"'{raw_qty}' kept flexible — season gradually and taste as you cook."
+
+            ingredients.append(
+                Ingredient(
+                    item=item_name.capitalize(),
+                    raw_phrase=raw_phrase,
+                    estimated_amount=estimated,
+                    confidence_note=note,
+                )
+            )
+
+    if not ingredients:
+        snippet = transcript.strip()[:60] + ("..." if len(transcript.strip()) > 60 else "")
+        ingredients.append(
+            Ingredient(
+                item=f"{dish_name} base ingredients",
+                raw_phrase=snippet,
+                estimated_amount=f"Scaled {factor}x for {servings} servings",
+                confidence_note="No explicit measurements were detected; review your spoken transcript or configure Amazon Bedrock for full extraction.",
+            )
+        )
+
+    return ingredients
+
+
+def _split_transcript_clauses(transcript: str) -> List[str]:
+    cleaned = transcript.replace("\r\n", "\n").strip()
+    raw_segments = re.split(r"[.!?;:\n]+", cleaned)
+    clauses: List[str] = []
+    connector_re = re.compile(
+        r"\b(?:uske\s+baad|aur\s+phir|aur\s+fir|after\s+that|phir|fir|then|next)\b",
+        re.IGNORECASE,
+    )
+    for seg in raw_segments:
+        for part in connector_re.split(seg):
+            text = part.strip(" ,-\t")
+            if len(text) >= 6:
+                clauses.append(text)
+    if not clauses and cleaned:
+        clauses.append(cleaned)
+    return clauses
+
+
+def _infer_step_visual_and_time(clause: str, servings: int) -> tuple:
+    low = clause.lower()
+    explicit_min = re.search(r"(\d+)\s*(?:min|mins|minute|minutes|mint|mints)\b", low)
+    if explicit_min:
+        raw_minutes = int(explicit_min.group(1))
+        duration = estimate_winter_cook_time(raw_minutes, servings)
+    else:
+        duration = None
+
+    if any(k in low for k in ["ubal", "boil", "kholao"]):
+        title = "Boil gently until aromatic"
+        visual = "Rolling bubbles rise around the edges with fragrant steam."
+        base = 5
+    elif any(k in low for k in ["bhun", "roast", "fry", "tadka", "saute", "sauté"]):
+        title = "Roast until fragrant"
+        visual = "Fragrant aroma develops with slight browning along the edges."
+        base = 6
+    elif any(k in low for k in ["golden", "brown", "sek", "seko", "tave", "tava"]):
+        title = "Cook until golden brown"
+        visual = "Even golden-brown crisp spots appear on both sides."
+        base = 4
+    elif any(k in low for k in ["simmer", "dheemi aanch", "kam aanch", "slow", "pakao", "paka"]):
+        title = "Simmer on low heat"
+        visual = "Gentle simmer with thickened consistency and deep aroma."
+        base = 8
+    elif any(k in low for k in ["mash", "milao", "mix", "ghont", "stir", "chalao"]):
+        title = "Mash and mix evenly"
+        visual = "Evenly combined texture with no dry lumps or loose pockets."
+        base = 3
+    else:
+        words = clause.split()[:4]
+        title = " ".join(words).capitalize() or "Follow cooking step"
+        visual = "Follow the spoken texture and aroma cue before moving on."
+        base = 5
+
+    if duration is None:
+        duration = estimate_winter_cook_time(base, servings)
+    return title, visual, duration
+
+
+def _build_dynamic_tips(dish_name: str, transcript: str, servings: int) -> List[str]:
+    low = transcript.lower()
+    tips: List[str] = [
+        f"Prep and measure all ingredients for {dish_name} before turning on the stove so every cue stays calm and timed.",
+    ]
+    if any(k in low for k in ["dheemi aanch", "simmer", "pakao", "ubal"]):
+        tips.append("Keep the flame low to medium when simmering so flavors infuse gently without scorching or boiling over.")
+    if any(k in low for k in ["ghee", "tave", "tava", "seko", "golden"]):
+        tips.append("Brush ghee gradually across a preheated pan or tava for even golden browning without excess oiliness.")
+    if any(k in low for k in ["swaad", "swad", "andaaz", "andaza", "thoda", "namak", "cheeni"]):
+        tips.append(f"Taste once near the end and fine-tune seasoning or sweetness for {servings} servings.")
+    if len(tips) < 3:
+        tips.append("Preserve Nani's visual and aroma cues over rigid timers—stoves and cookware vary across kitchens.")
+    if len(tips) < 4:
+        tips.append("Set AWS Bedrock credentials in backend/.env to upgrade from the dynamic local parser to full LLM translation.")
+    return tips[:4]
+
+
+def build_dynamic_fallback_recipe(dish_name: str, servings: int, transcript: str) -> RecipeResponse:
+    """Dynamically parse any custom Hinglish/English dish transcript without Halwa leakage."""
+    clean_dish = dish_name.strip() or "Home-Style Dish"
+    factor = scale_portion_factor(4, servings)
+    clauses = _split_transcript_clauses(transcript)
+    ingredients = _extract_dynamic_ingredients(transcript, clean_dish, servings)
+
+    steps: List[RecipeStep] = []
+    for idx, clause in enumerate(clauses, start=1):
+        title, visual_cue, duration = _infer_step_visual_and_time(clause, servings)
+        action = clause[0].upper() + clause[1:] if clause else clause
+        if not action.endswith("."):
+            action += "."
+        cue = clause if len(clause) <= 72 else clause[:69].rstrip() + "..."
+        steps.append(
+            RecipeStep(
+                step_number=idx,
+                title=title,
+                action=action,
+                visual_cue=visual_cue,
+                original_cue=cue,
+                duration_minutes=duration,
+            )
+        )
+
+    return RecipeResponse(
+        dish_name=clean_dish,
+        servings=servings,
+        prep_summary=(
+            f"Custom {clean_dish} parsed directly from your spoken Hinglish/English transcript "
+            f"and scaled to {servings} servings (factor {factor}x from a 4-serving base)."
+        ),
+        ingredients=ingredients,
+        steps=steps,
+        nani_tips=_build_dynamic_tips(clean_dish, transcript, servings),
+        engine_used="AWS Strands Agents (dynamic local parser — set Bedrock env vars for LLM)",
+    )
+
+
 def save_recipe_snapshot_to_s3(recipe_dict: dict) -> Optional[str]:
     """Optionally upload a translated recipe JSON snapshot to Amazon S3.
 
@@ -467,8 +811,12 @@ def translate_recipe(request: RecipeRequest) -> RecipeResponse:
         lower_context = f"{request.dish_name} {request.transcript}".lower()
         if "sarson" in lower_context or "saag" in lower_context:
             result = _build_sarson_saag_fallback(request.dish_name.strip(), request.servings)
-        else:
+        elif "gajar" in lower_context or "halwa" in lower_context:
             result = _build_gajar_halwa_fallback(request.dish_name.strip(), request.servings)
+        else:
+            result = build_dynamic_fallback_recipe(
+                request.dish_name.strip(), request.servings, request.transcript
+            )
 
     result.saved_s3_key = save_recipe_snapshot_to_s3(result.model_dump())
     return result
