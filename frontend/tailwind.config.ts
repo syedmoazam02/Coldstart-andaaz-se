@@ -27,8 +27,8 @@ const config: Config = {
         },
       },
       fontFamily: {
-        sans: ["var(--font-inter)", "system-ui", "sans-serif"],
-        serif: ["var(--font-fraunces)", "Georgia", "serif"],
+        sans: ["system-ui", "Segoe UI", "sans-serif"],
+        serif: ["Georgia", "serif"],
       },
     },
   },

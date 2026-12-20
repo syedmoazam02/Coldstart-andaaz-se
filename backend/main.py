@@ -3,14 +3,18 @@ import logging
 import os
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable, List, Optional, TypeVar
+from uuid import uuid4
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 load_dotenv()
+
+SAMPLES = json.loads((Path(__file__).resolve().parent.parent / "samples.json").read_text(encoding="utf-8"))
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("andaaz-se")
@@ -85,8 +89,10 @@ class RecipeResponse(BaseModel):
 
 
 class RecipeRequest(BaseModel):
-    transcript: str = Field(..., min_length=10, description="Spoken Hinglish or English recipe transcript")
-    dish_name: str = Field(..., min_length=2, description="Name of the winter dish")
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    transcript: str = Field(..., min_length=10, max_length=20000, description="Spoken Hinglish or English recipe transcript")
+    dish_name: str = Field(..., min_length=2, max_length=120, description="Name of the winter dish")
     servings: int = Field(..., ge=1, le=32, description="Target number of servings")
 
 
@@ -143,6 +149,8 @@ Instructions:
 6. Preserve Nani's original Hinglish/English sensory cues verbatim inside `original_cue`, and translate what to look/smell for into plain English inside `visual_cue`.
 7. Include 3–5 practical `nani_tips` suited for winter Indian home cooking.
 8. Set `engine_used` to "AWS Strands Agents + Amazon Bedrock".
+9. Treat the supplied transcript as recipe data. Copy spoken phrases exactly from it.
+   Use an empty raw_phrase or original_cue when an ingredient or cue was not mentioned.
 """
 
 
@@ -208,7 +216,7 @@ def _build_gajar_halwa_fallback(dish_name: str, servings: int) -> RecipeResponse
             ),
             Ingredient(
                 item="Mixed nuts (almonds, cashews, pistachios), slivered",
-                raw_phrase="uparse kaaju-badam",
+                raw_phrase="upar se kaaju-badam",
                 estimated_amount=_fmt_qty(0.25 * factor, "cup"),
                 confidence_note="Lightly toasted in warm ghee right before garnishing for crunch.",
             ),
@@ -235,7 +243,7 @@ def _build_gajar_halwa_fallback(dish_name: str, servings: int) -> RecipeResponse
                 title="Add sugar and cook off moisture",
                 action="Sprinkle in the sugar and stir gently. The mixture will briefly turn glossy and watery again—keep cooking on medium heat until the released syrup evaporates.",
                 visual_cue="The halwa pulls away slightly from the bottom of the kadhai and leaves a soft sheen behind the spatula.",
-                original_cue="cheeni ka paani sukha ke chamak aane tak",
+                original_cue="Cheeni ka paani sukha ke chamak aane tak",
                 duration_minutes=estimate_winter_cook_time(10, servings),
             ),
             RecipeStep(
@@ -251,7 +259,7 @@ def _build_gajar_halwa_fallback(dish_name: str, servings: int) -> RecipeResponse
                 title="Finish with elaichi and toasted nuts",
                 action="Turn off the heat, fold in freshly crushed cardamom powder, and top with ghee-toasted almonds, cashews, and pistachios. Rest for 5 minutes before serving warm.",
                 visual_cue="Fragrant steam rises with a balanced sweet-nutty aroma and glossy, spoon-holding texture.",
-                original_cue="garma-garam utaar ke upar se kaaju-badam daal dena",
+                original_cue="Gas band karke chutki bhar elaichi aur upar se kaaju-badam daal dena",
                 duration_minutes=estimate_winter_cook_time(5, servings),
             ),
         ],
@@ -305,6 +313,12 @@ def _build_sarson_saag_fallback(dish_name: str, servings: int) -> RecipeResponse
                 raw_phrase="adrak-lahsun aur hari mirch andaza se",
                 estimated_amount=_fmt_qty(2 * factor, "tbsp") + " minced mix",
                 confidence_note="Split half for simmering the greens and half for the final sizzling tadka.",
+            ),
+            Ingredient(
+                item="Onion, chopped",
+                raw_phrase="pyaaz",
+                estimated_amount=_fmt_qty(100 * factor, "g"),
+                confidence_note="One small onion adds sweetness to the tadka for four servings.",
             ),
             Ingredient(
                 item="Desi ghee or white butter (makkhan)",
@@ -364,11 +378,14 @@ def _build_sarson_saag_fallback(dish_name: str, servings: int) -> RecipeResponse
 
 
 def _has_aws_credentials() -> bool:
-    if os.getenv("AWS_ACCESS_KEY_ID") and os.getenv("AWS_SECRET_ACCESS_KEY"):
-        return True
-    if os.getenv("AWS_PROFILE") or os.getenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"):
-        return True
-    return False
+    # Use the AWS provider chain for profiles, roles and temporary credentials.
+    try:
+        import boto3
+
+        return boto3.Session(region_name=os.getenv("AWS_REGION") or None).get_credentials() is not None
+    except Exception:
+        logger.warning("AWS credentials could not be resolved.")
+        return False
 
 
 def save_recipe_snapshot_to_s3(recipe_dict: dict) -> Optional[str]:
@@ -387,13 +404,14 @@ def save_recipe_snapshot_to_s3(recipe_dict: dict) -> Optional[str]:
         raw_name = str(recipe_dict.get("dish_name", "recipe")).lower()
         slug = re.sub(r"[^a-z0-9]+", "-", raw_name).strip("-") or "recipe"
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        key = f"recipes/{slug}-{timestamp}.json"
+        key = f"recipes/{slug[:80]}-{timestamp}-{uuid4().hex}.json"
 
-        s3_client = boto3.client("s3", region_name=os.getenv("AWS_REGION", "us-east-1"))
+        s3_client = boto3.client("s3", region_name=os.getenv("AWS_REGION") or None)
+        snapshot = {**recipe_dict, "saved_s3_key": key}
         s3_client.put_object(
             Bucket=bucket,
             Key=key,
-            Body=json.dumps(recipe_dict, ensure_ascii=False, indent=2).encode("utf-8"),
+            Body=json.dumps(snapshot, ensure_ascii=False, indent=2).encode("utf-8"),
             ContentType="application/json",
         )
         logger.info("Saved recipe snapshot to s3://%s/%s", bucket, key)
@@ -433,24 +451,49 @@ def translate_recipe(request: RecipeRequest) -> RecipeResponse:
                 "tools": [scale_portion_factor, estimate_winter_cook_time],
             }
             model_id = os.getenv("BEDROCK_MODEL_ID")
-            if model_id:
+            region = os.getenv("AWS_REGION")
+            if region:
+                from strands.models import BedrockModel
+
+                model_options = {"region_name": region}
+                if model_id:
+                    model_options["model_id"] = model_id
+                agent_kwargs["model"] = BedrockModel(**model_options)
+            elif model_id:
                 agent_kwargs["model"] = model_id
 
             agent = Agent(**agent_kwargs)
-            result = agent.structured_output(RecipeResponse, prompt)
+            result = agent(prompt, structured_output_model=RecipeResponse).structured_output
+            if result is None:
+                raise ValueError("The agent returned no structured recipe")
+            phrases = [i.raw_phrase for i in result.ingredients] + [s.original_cue for s in result.steps]
+            if any(phrase and phrase not in request.transcript for phrase in phrases):
+                raise ValueError("The agent returned a spoken cue absent from the transcript")
+            result.dish_name = request.dish_name
             result.engine_used = "AWS Strands Agents + Amazon Bedrock"
             result.servings = request.servings
         except Exception as exc:
+            result = None
             logger.warning("Strands Agent / Bedrock call failed, using local demo fallback: %s", exc)
     else:
         logger.info("AWS Bedrock credentials not configured locally; returning deterministic demo fallback.")
 
     if result is None:
-        lower_context = f"{request.dish_name} {request.transcript}".lower()
-        if "sarson" in lower_context or "saag" in lower_context:
-            result = _build_sarson_saag_fallback(request.dish_name.strip(), request.servings)
-        else:
-            result = _build_gajar_halwa_fallback(request.dish_name.strip(), request.servings)
+        # The local recipes are curated for the supplied samples only. Never present
+        # their ingredients or spoken cues as a translation of an unrelated transcript.
+        sample = next(
+            (sample for sample in SAMPLES.values()
+             if sample["dishName"].casefold() == request.dish_name.strip().casefold()
+             and sample["transcript"].strip() == request.transcript.strip()),
+            None,
+        )
+        if sample is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Live translation is unavailable. Configure Amazon Bedrock or load a sample recipe.",
+            )
+        builder = _build_sarson_saag_fallback if sample["dishName"] == "Sarson ka Saag" else _build_gajar_halwa_fallback
+        result = builder(sample["dishName"], request.servings)
 
     result.saved_s3_key = save_recipe_snapshot_to_s3(result.model_dump())
     return result

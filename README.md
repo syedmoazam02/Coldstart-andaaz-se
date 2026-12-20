@@ -1,121 +1,57 @@
 # Andaaz Se
 
-> **Turn Nani's spoken winter recipes into structured, beginner-friendly step-by-step guides.**
->
-> Built by **Team ColdStart** for **WeMakeDevs × AWS Winter Hacks 2026 (Bharat Builds Tour)**.
+Andaaz Se turns spoken Hinglish or English family recipes into beginner-friendly cooking guides. It was built by Team ColdStart for WeMakeDevs and AWS Winter Hacks 2026.
 
----
+## How it works
 
-## Problem Statement
+The Next.js frontend submits a dish name, transcript and serving count to the FastAPI backend. With AWS credentials available, Strands uses Amazon Bedrock to produce a structured recipe. The backend checks that quoted phrases occur in the transcript. Optional S3 storage saves a JSON snapshot.
 
-Across Indian households, beloved winter recipes like *Gajar ka Halwa* and *Sarson ka Saag* are rarely written down. They live in informal Hinglish voice notes and kitchen intuition:
+Without live translation, the two bundled samples use curated local recipes. Other transcripts return HTTP 503 until Bedrock is available. Estimated quantities and cooking times should be checked against the ingredients and equipment in your kitchen.
 
-- *"thoda sa ghee"*
-- *"cheeni andaza se"*
-- *"jab tak gajar shiny na ho jaye"*
-- *"khushboo aane tak aur kinare se ghee chhodne tak"*
+## Setup
 
-For beginners and younger generations cooking away from home, vague measurements and sensory cues are hard to follow—so family traditions get lost in translation. **Andaaz Se** translates spoken cooking intuition into exact, scalable quantities while preserving Nani's original cues verbatim.
+Use Python 3.12 and Node.js 22 or newer. Run commands from the repository root in separate terminals.
 
----
+### Backend
 
-## Architecture
-
-```mermaid
-flowchart TD
-    UI["Next.js 14 UI (TypeScript + Tailwind CSS)\nDish Name · Servings (2 / 4 / 8) · Hinglish Transcript"]
-    API["FastAPI Backend\nPOST /api/translate-recipe"]
-    AGENT["AWS Strands Agents SDK\n(strands-agents)"]
-    T1["@tool: scale_portion_factor\n(base_servings, target_servings)"]
-    T2["@tool: estimate_winter_cook_time\n(non-linear batch scaling)"]
-    SCHEMA["Pydantic Structured Output\nRecipeResponse · Ingredient · RecipeStep"]
-    BEDROCK["Amazon Bedrock\n(Live LLM Inference)"]
-    FALLBACK["Local Demo Fallback\n(Deterministic, zero-crash)"]
-    S3["Amazon S3 (Optional via boto3)\nJSON Recipe Snapshots"]
-
-    UI -->|"HTTP JSON"| API
-    API --> AGENT
-    AGENT --> T1
-    AGENT --> T2
-    AGENT --> SCHEMA
-    AGENT -->|"AWS creds configured"| BEDROCK
-    AGENT -.->|"No local creds"| FALLBACK
-    BEDROCK --> SCHEMA
-    FALLBACK --> SCHEMA
-    SCHEMA -->|"If S3_BUCKET_NAME set"| S3
-    SCHEMA -->|"Typed RecipeResponse"| UI
-```
-
----
-
-## AWS Services & Open Source Stack
-
-- **AWS Strands Agents (`strands-agents` open-source SDK):** Orchestrates recipe translation and tool calling inside `backend/main.py` using two custom `@tool` functions:
-  - `scale_portion_factor(base_servings: int, target_servings: int) -> float` — scales ingredient quantities deterministically from a 4-serving base.
-  - `estimate_winter_cook_time(base_minutes: int, servings: int) -> int` — gently scales slow-reduction cooking times non-linearly for smaller or larger batches.
-- **Amazon Bedrock:** Powers live structured recipe translation when AWS credentials are configured (labeled `"AWS Strands Agents + Amazon Bedrock"`). When credentials are unset locally, the backend gracefully returns a deterministic fallback (labeled `"AWS Strands Agents (local demo fallback)"`) so demos never crash.
-- **Amazon S3 (`boto3`):** Optional recipe snapshot persistence via `save_recipe_snapshot_to_s3(...)`. Uploads translated JSON to `s3://$S3_BUCKET_NAME/recipes/<slug>-<timestamp>.json` when `S3_BUCKET_NAME` is configured, and skips cleanly with `saved_s3_key: null` when unset.
-- **Strict Pydantic Validation:** Uses `agent.structured_output(RecipeResponse, prompt)` to guarantee typed, UI-ready JSON across `RecipeRequest`, `Ingredient`, `RecipeStep`, and `RecipeResponse` (including `nani_tips` and optional `saved_s3_key`).
-- **Frontend Stack:** Next.js 14 (App Router), TypeScript, Tailwind CSS — warm winter kitchen UI with clickable per-step countdown timers, visual cues, verbatim Hinglish quotes, and one-click Markdown export.
-
----
-
-## Project Structure
-
-```text
-coldstart-andaaz-se/
-├── backend/
-│   ├── main.py            # FastAPI + Pydantic + AWS Strands Agents + optional S3
-│   ├── requirements.txt   # Python dependencies
-│   └── .env.example       # Optional AWS Bedrock & S3 env vars
-├── frontend/
-│   └── src/app/
-│       ├── layout.tsx     # Fonts & metadata
-│       ├── globals.css    # Warm winter kitchen styling
-│       └── page.tsx       # Single-page Andaaz Se interface
-└── README.md
-```
-
----
-
-## Local Setup
-
-### 1. Backend (FastAPI + AWS Strands Agents)
-
-```bash
+~~~powershell
 cd backend
 python -m venv .venv
-# Windows PowerShell:
-.venv\Scripts\Activate.ps1
-# macOS / Linux:
-# source .venv/bin/activate
-
-pip install -r requirements.txt
-# Optional: copy .env.example to .env and add AWS Bedrock / S3 settings
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
 uvicorn main:app --reload --port 8000
-```
+~~~
 
-Health check: `GET http://localhost:8000/health`
+On macOS or Linux, activate with `source .venv/bin/activate`. The health endpoint is `http://localhost:8000/health`.
 
-### 2. Frontend (Next.js 14 + TypeScript + Tailwind CSS)
+For live translation, copy `backend/.env.example` to `backend/.env` and configure an AWS profile or IAM role with Bedrock access. Set `AWS_REGION` and, if needed, `BEDROCK_MODEL_ID` to a model or inference profile available in that region. The AWS SDK resolves credentials through its standard provider chain. Set `S3_BUCKET_NAME` to enable snapshot uploads with an identity permitted to write to that bucket. Keep credentials out of version control.
 
-```bash
+### Frontend
+
+~~~powershell
 cd frontend
-npm install
+npm ci
 npm run dev
-```
+~~~
 
-Open `http://localhost:3000`, click **Load Sample (Nani's Gajar ka Halwa)** or **Load Sample (Sarson ka Saag)**, choose servings (`2 / 4 / 8`), and click **Translate Recipe**.
+Open `http://localhost:3000` and select either sample, choose servings and translate. To connect to another backend, set `NEXT_PUBLIC_API_URL` in `frontend/.env.local`. Set `FRONTEND_ORIGIN` in the backend environment when using a different frontend origin. Keep `samples.json` alongside the backend and frontend directories when deploying or building.
 
----
+## Checks
 
-## AI Coding Tools Used
+~~~powershell
+# From the repository root, with the backend virtual environment active
+python -m unittest discover -s backend -v
+cd frontend
+npm run lint
+npm run typecheck
+npm run build
+~~~
 
-- **Google Antigravity** — used for scaffolding, rapid iteration, end-to-end verification, and documentation polish.
-
----
+The tests mock AWS calls. Live Bedrock and S3 access require your own AWS configuration. Before exposing the API publicly, add authentication, request rate limits and appropriate controls for storing private transcripts and recipes.
 
 ## Team ColdStart
 
-- **SYED MOAZAM** — Team Lead (Backend Architecture, AWS Strands Agent & Repo Setup)
-- **MOHAMMED MUBEEN AHMED** — Frontend & Demo Video
+- SYED MOAZAM - Team Lead, backend architecture and Strands integration
+- MOHAMMED MUBEEN AHMED - Frontend and demo video
+
+Google Antigravity was used for scaffolding, iteration and documentation.

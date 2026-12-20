@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import samples from "../../../samples.json";
 
 interface Ingredient {
   item: string;
@@ -34,17 +35,8 @@ const API_BASE_URL =
 
 const SERVINGS_OPTIONS = [2, 4, 8] as const;
 
-const SAMPLE_GAJAR_HALWA = {
-  dishName: "Gajar ka Halwa",
-  transcript:
-    "Beta, sardi mein ek kilo laal wali gajar lo aur haath se kaddukas kar lena, machine mein nahi warna halwa geela ho jayega. Kadhai mein thoda sa ghee daal ke gajar ko bhuno jab tak gajar shiny na ho jaye. Phir doodh ache se dubone bhar daal do aur dheemi aanch pe pakne do jab tak doodh poora jal ke rabdi jaisa na ban jaye. Ab cheeni andaza se daalna kyunki laal gajar waise hi meethi hoti hai. Cheeni ka paani sukha ke chamak aane tak chalao. Aakhir mein mutthi bhar khoya aur bacha hua ghee daal ke khushboo aane tak aur kinare se ghee chhodne tak pakao. Gas band karke chutki bhar elaichi aur upar se kaaju-badam daal dena!",
-};
-
-const SAMPLE_SARSON_SAAG = {
-  dishName: "Sarson ka Saag",
-  transcript:
-    "Sarson ka saag banane ke liye do gaddi taza sarson, ek gaddi palak aur thoda bathua le kar saag ko teen baar ache se dho lena. Moti dandi kaat ke bhaari bartan mein aadha adrak-lahsun aur hari mirch andaza se aur namak swad anusaar daal ke dheemi aanch pe pakao jab tak dandi naram na ho jaye. Phir aanch kam karke do mutthi makki ka atta thoda-thoda chhidak kar wooden mathni se ghonto jab tak saag ekdum racha-basa aur gaadha ho jaye. Alag pan mein upar se khoob sara ghee garam karke baki adrak-lahsun aur pyaaz ko lahsun sunehra aur khushboo aane tak bhuno aur saag ke upar tadka laga do. Makki ki roti aur makkhan ke saath garma-garam parosna!",
-};
+const SAMPLE_GAJAR_HALWA = samples.gazar;
+const SAMPLE_SARSON_SAAG = samples.saag;
 
 function formatTime(totalSeconds: number): string {
   const safe = Math.max(0, totalSeconds);
@@ -86,23 +78,15 @@ function StepCard({ step }: { step: RecipeStep }) {
   const initialSeconds = Math.max(1, step.duration_minutes) * 60;
   const [remainingSeconds, setRemainingSeconds] = useState(initialSeconds);
   const [isRunning, setIsRunning] = useState(false);
-
-  useEffect(() => {
-    setRemainingSeconds(Math.max(1, step.duration_minutes) * 60);
-    setIsRunning(false);
-  }, [step.step_number, step.duration_minutes]);
+  const deadline = useRef(0);
 
   useEffect(() => {
     if (!isRunning) return;
     const interval = window.setInterval(() => {
-      setRemainingSeconds((prev) => {
-        if (prev <= 1) {
-          setIsRunning(false);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+      const seconds = Math.max(0, Math.ceil((deadline.current - Date.now()) / 1000));
+      setRemainingSeconds(seconds);
+      if (seconds === 0) setIsRunning(false);
+    }, 250);
     return () => window.clearInterval(interval);
   }, [isRunning]);
 
@@ -112,9 +96,11 @@ function StepCard({ step }: { step: RecipeStep }) {
   const handleToggleTimer = () => {
     if (isDone) {
       setRemainingSeconds(initialSeconds);
+      deadline.current = Date.now() + initialSeconds * 1000;
       setIsRunning(true);
       return;
     }
+    if (!isRunning) deadline.current = Date.now() + remainingSeconds * 1000;
     setIsRunning((prev) => !prev);
   };
 
@@ -253,11 +239,13 @@ export default function HomePage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [recipeVersion, setRecipeVersion] = useState(0);
 
   const loadSample = (sample: { dishName: string; transcript: string }) => {
     setDishName(sample.dishName);
     setTranscript(sample.transcript);
     setError(null);
+    setRecipe(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -267,18 +255,19 @@ export default function HomePage() {
     const trimmedDish = dishName.trim();
     const trimmedTranscript = transcript.trim();
 
-    if (!trimmedDish) {
-      setError("Please enter a dish name before translating.");
+    if (trimmedDish.length < 2 || trimmedDish.length > 120) {
+      setError("Please enter a dish name between 2 and 120 characters.");
       return;
     }
-    if (trimmedTranscript.length < 10) {
+    if (trimmedTranscript.length < 10 || trimmedTranscript.length > 20000) {
       setError(
-        "Please paste a short spoken recipe transcript (or click one of the sample buttons above)."
+        "Please enter a transcript between 10 and 20,000 characters."
       );
       return;
     }
 
     setLoading(true);
+    setRecipe(null);
     try {
       const response = await fetch(`${API_BASE_URL}/api/translate-recipe`, {
         method: "POST",
@@ -293,14 +282,15 @@ export default function HomePage() {
       });
 
       if (!response.ok) {
-        const detail = await response.text();
+        const detail = await response.json().catch(() => null);
         throw new Error(
-          detail || `Backend returned status ${response.status}.`
+          typeof detail?.detail === "string" ? detail.detail : `Backend returned status ${response.status}.`
         );
       }
 
       const data: RecipeResponse = await response.json();
       setRecipe(data);
+      setRecipeVersion((version) => version + 1);
       setCopied(false);
     } catch (err) {
       const message =
@@ -378,6 +368,7 @@ export default function HomePage() {
                     <button
                       key={option}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => setServings(option)}
                       className={`rounded-xl border py-2.5 text-sm font-semibold transition-all ${
                         active
@@ -635,7 +626,7 @@ export default function HomePage() {
 
             <div className="space-y-4">
               {recipe.steps.map((step) => (
-                <StepCard key={step.step_number} step={step} />
+                <StepCard key={`${recipeVersion}-${step.step_number}`} step={step} />
               ))}
             </div>
           </div>
