@@ -8,7 +8,7 @@ from typing import Callable, List, Optional, TypeVar
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 load_dotenv()
 
@@ -39,13 +39,14 @@ allowed_origins = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
 ]
-extra_origin = os.getenv("FRONTEND_ORIGIN")
+extra_origin = os.getenv("FRONTEND_ORIGIN", "").strip().rstrip("/")
 if extra_origin and extra_origin not in allowed_origins:
     allowed_origins.append(extra_origin)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -85,9 +86,26 @@ class RecipeResponse(BaseModel):
 
 
 class RecipeRequest(BaseModel):
-    transcript: str = Field(..., min_length=10, description="Spoken Hinglish or English recipe transcript")
-    dish_name: str = Field(..., min_length=2, description="Name of the winter dish")
+    transcript: str = Field(
+        ...,
+        min_length=10,
+        max_length=15000,
+        description="Spoken Hinglish or English recipe transcript",
+    )
+    dish_name: str = Field(
+        ...,
+        min_length=2,
+        max_length=120,
+        description="Name of the winter dish",
+    )
     servings: int = Field(..., ge=1, le=32, description="Target number of servings")
+
+    @field_validator("transcript", "dish_name", mode="before")
+    @classmethod
+    def strip_whitespace(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
 
 
 # ---------------------------------------------------------------------------

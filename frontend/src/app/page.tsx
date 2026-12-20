@@ -29,8 +29,9 @@ interface RecipeResponse {
   saved_s3_key?: string | null;
 }
 
-const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
+).replace(/\/+$/, "");
 
 const SERVINGS_OPTIONS = [2, 4, 8] as const;
 
